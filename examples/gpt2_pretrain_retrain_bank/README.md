@@ -113,3 +113,8 @@ pytest tests/test_gpt2_pretrain_bank.py
 It builds a fixture corpus of 96 rows of 32 tokens and 8 queries per set, runs
 the base job, a shard, the repeat, the three methods, the evaluation on sets A
 and B, and the LDS, query correlation and noise scripts.
+
+On Windows the three method steps stop in `bergson build`, which moves the
+partial index directory while its `gradients.bin` is still mapped
+(`WinError 32`). The test passes there with that move replaced by a copy, and
+the rest of it passes as is.

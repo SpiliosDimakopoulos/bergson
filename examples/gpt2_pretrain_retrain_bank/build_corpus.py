@@ -16,11 +16,13 @@ per row, so a rebuilt corpus can be checked row by row.
 import argparse
 import hashlib
 import json
+import tempfile
+import uuid
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 import numpy as np
-from datasets import Dataset, load_dataset
+from datasets import Dataset, Features, Sequence, Value, load_dataset
 from transformers import AutoTokenizer
 
 DATASET = "HuggingFaceFW/fineweb-edu"
@@ -42,33 +44,60 @@ def fineweb_docs(revision: str, query: bool) -> Iterator[str]:
             yield doc["text"]
 
 
+def iter_rows(
+    texts: Iterable[str], tokenizer, seq_len: int, max_rows: int
+) -> Iterator[list[int]]:
+    """Concatenate tokenized texts, each followed by EOS, into full rows."""
+    buf: list[int] = []
+    n = 0
+    for text in texts:
+        buf.extend(tokenizer(text)["input_ids"] + [tokenizer.eos_token_id])
+        while len(buf) >= seq_len and n < max_rows:
+            yield buf[:seq_len]
+            buf = buf[seq_len:]
+            n += 1
+        if n >= max_rows:
+            return
+
+
 def pack_rows(
     texts: Iterable[str], tokenizer, seq_len: int, max_rows: int
 ) -> list[list[int]]:
-    """Concatenate tokenized texts, each followed by EOS, into full rows."""
-    rows: list[list[int]] = []
-    buf: list[int] = []
-    for text in texts:
-        buf.extend(tokenizer(text)["input_ids"] + [tokenizer.eos_token_id])
-        while len(buf) >= seq_len and len(rows) < max_rows:
-            rows.append(buf[:seq_len])
-            buf = buf[seq_len:]
-        if len(rows) >= max_rows:
-            break
-    return rows
+    """All rows of ``iter_rows`` as a list, for small corpora."""
+    return list(iter_rows(texts, tokenizer, seq_len, max_rows))
 
 
-def save_corpus(rows: list[list[int]], out: Path, manifest: dict) -> None:
-    """Save the rows, the manifest and the per-row hashes to ``out``."""
-    Dataset.from_dict({"input_ids": rows}).save_to_disk(str(out))
-    hashes = [
-        hashlib.sha256(np.asarray(r, dtype=np.int32).tobytes()).hexdigest()
-        for r in rows
-    ]
-    (out / "row_sha256.txt").write_text("\n".join(hashes) + "\n")
-    (out / "manifest.json").write_text(
-        json.dumps(manifest | {"rows": len(rows)}, indent=2)
-    )
+def save_corpus(rows: Iterable[list[int]], out: Path, manifest: dict) -> None:
+    """Save the rows, the manifest and the per-row hashes to ``out``.
+
+    The rows are streamed: each is hashed and written as it arrives, so the
+    full corpus is never held in memory.
+    """
+    out.parent.mkdir(parents=True, exist_ok=True)
+    hash_file = out.parent / f"{out.name}.row_sha256.part"
+    count = 0
+
+    def gen():
+        nonlocal count
+        with open(hash_file, "w") as f:
+            for row in rows:
+                ids = np.asarray(row, dtype=np.int32)
+                f.write(hashlib.sha256(ids.tobytes()).hexdigest() + "\n")
+                count += 1
+                yield {"input_ids": ids}
+
+    features = Features({"input_ids": Sequence(Value("int32"))})
+    with tempfile.TemporaryDirectory(
+        dir=out.parent, ignore_cleanup_errors=True
+    ) as cache:
+        # A fresh cache dir and fingerprint, so the generator always runs.
+        ds = Dataset.from_generator(
+            gen, features=features, cache_dir=cache, fingerprint=uuid.uuid4().hex
+        )
+        ds.save_to_disk(str(out))
+        del ds
+    hash_file.replace(out / "row_sha256.txt")
+    (out / "manifest.json").write_text(json.dumps(manifest | {"rows": count}, indent=2))
 
 
 def main() -> None:
@@ -82,7 +111,7 @@ def main() -> None:
 
     tok = AutoTokenizer.from_pretrained(args.tokenizer)
     max_rows = int(args.tokens) // args.seq_len
-    rows = pack_rows(
+    rows = iter_rows(
         fineweb_docs(args.revision, query=False), tok, args.seq_len, max_rows
     )
     manifest = {
