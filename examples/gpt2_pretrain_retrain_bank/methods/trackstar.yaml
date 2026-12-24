@@ -1,0 +1,35 @@
+# TrackStar scores (projection 64, no optimizer correction) of every training
+# row against each query of set A, at the bank's base model.
+
+# Run with `bergson examples/gpt2_pretrain_retrain_bank/methods/trackstar.yaml`
+
+run_path: runs/gpt2_pretrain/scores/trackstar
+steps:
+  - trackstar:
+      index_cfg:
+        projection_dim: 64
+        run_path: runs/gpt2_pretrain/scores/trackstar
+        model: runs/gpt2_pretrain/bank/retrained/base
+        overwrite: true
+        token_batch_size: 8192
+        # GPT-2 uses an nn.Linear for its LM head.
+        filter_modules: "lm_head"
+        distributed:
+          nproc_per_node: 8
+          nnode: 1
+        data:
+          dataset: data/gpt2_pretrain/train
+          chunk_length: 0
+
+      trackstar_cfg:
+        stats_sample_size: 10000
+        query:
+          dataset: data/gpt2_pretrain/queries_a
+          chunk_length: 0
+          # One score column per query, for per-query LDS.
+          aggregation: none
+        preprocess_cfg:
+          unit_normalize: true
+          aggregation: none
+        score_cfg:
+          batch_size: 1024
