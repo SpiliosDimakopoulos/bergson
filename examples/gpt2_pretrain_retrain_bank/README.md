@@ -27,10 +27,10 @@ score. One document in 1000 is held out from the corpus for the queries:
 `queries_a` and `queries_b` hold 256 queries each, the first 1024 tokens of a
 held-out document. Methods are ranked on set A; set B is a second draw from
 the same documents, to check that a ranking does not depend on which queries
-were drawn. The queries are random rather than chosen by hand: in the WikiText
-bank 20 test queries behaved like 13 to 15 independent ones, so more queries
-help more than picking them, and `query_correlation.py` reports how many
-independent queries each set is worth.
+were drawn. The queries are random rather than chosen by hand: in the SmolLM2
+retrain banks the loss changes of the 20 queries are only weakly correlated
+across subsets, so more queries help more than picking them.
+`query_correlation.py` reports how many independent queries each set is worth.
 
 ## The bank
 
@@ -38,48 +38,57 @@ independent queries each set is worth.
 step, about 4,800 steps, fp32 weights with TF32 matmuls), saves it to
 `runs/gpt2_pretrain/bank/retrained/base` with interval checkpoints and the last
 Adam state, writes `subsets.json`, and retrains subsets 0 and 1. Every other
-pair of subsets is an independent job that skips the base training, so all of
-them can start with the base job:
+pair of subsets is a shard that skips the base training and draws the same
+subsets from `seed`, so shards need not wait for the base job. Submit each
+job on its own node; jobs that share a node need different `MASTER_PORT`s.
 
 ```bash
 bergson examples/gpt2_pretrain_retrain_bank/bank.yaml
-for start in $(seq 2 2 98); do
-  python examples/gpt2_pretrain_retrain_bank/run_with.py examples/gpt2_pretrain_retrain_bank/bank.yaml \
-    steps.0.validate.method.start=$start steps.0.validate.method.stop=$((start + 2)) \
-    steps.0.validate.baseline_model=data/gpt2_pretrain/init
-done
-```
-
-Each job draws the same subsets from `seed`. Keep every slice at two or more
-subsets: a slice of one subset trains and saves its model, then fails when it
-correlates a single subset. A rerun of a slice retrains all its subsets, so
-relaunch a failed one with the narrowest range that covers the missing
-subsets. The `validation_<start>_<stop>.csv` files the jobs write come from
-the zero scores and are not used.
-
-## Noise check before the 100
-
-Run the base job a second time into another dir, and the shards of subsets 2
-to 9, then compare:
-
-```bash
+# one shard, here subsets 2 and 3
 python examples/gpt2_pretrain_retrain_bank/run_with.py examples/gpt2_pretrain_retrain_bank/bank.yaml \
-  run_path=runs/gpt2_pretrain/bank_repeat steps.0.validate.run_path=runs/gpt2_pretrain/bank_repeat
-python examples/gpt2_pretrain_retrain_bank/noise_check.py runs/gpt2_pretrain/bank runs/gpt2_pretrain/bank_repeat \
-  --query data/gpt2_pretrain/queries_a --subsets 10
+  steps.0.validate.method.start=2 steps.0.validate.method.stop=4 \
+  steps.0.validate.baseline_model=data/gpt2_pretrain/init
 ```
 
-It prints the query loss change of the repeated base model next to those of
-the subsets, and how well subsets 0 and 1 agree with their repeats. If the
-repeat noise is not well below the subset effects, raise `fraction` before
-launching the remaining subsets.
+Keep every slice at two or more subsets: a slice of one subset trains and
+saves its model, then fails when it correlates a single subset. A rerun of a
+slice retrains all its subsets, so relaunch a failed one with the narrowest
+range that covers the missing subsets. The `validation_<start>_<stop>.csv`
+files and the bank's `config.yaml` (written by whichever job saves last) come
+from the build and are not used.
+
+### Launch order
+
+1. Start the base job, its repeat in another dir, and the shards of subsets 2
+   to 9 for both (start 2, 4, 6, 8; for the repeat, add the two `run_path`
+   overrides below and stop at 6):
+
+   ```bash
+   python examples/gpt2_pretrain_retrain_bank/run_with.py examples/gpt2_pretrain_retrain_bank/bank.yaml \
+     run_path=runs/gpt2_pretrain/bank_repeat steps.0.validate.run_path=runs/gpt2_pretrain/bank_repeat
+   ```
+
+2. Read the time per step from the first few hundred steps of the base job and
+   check it against the estimate below before launching more.
+3. When those runs are done, compare the repeat with the bank:
+
+   ```bash
+   python examples/gpt2_pretrain_retrain_bank/noise_check.py runs/gpt2_pretrain/bank runs/gpt2_pretrain/bank_repeat \
+     --query data/gpt2_pretrain/queries_a --subsets 10
+   ```
+
+   It prints the query loss change of the repeated base model next to those of
+   the subsets, and how well subsets 0 to 5 agree with their repeats. As a rule
+   of thumb, go on if `noise_rms` is below a third of `effect_spread` and the
+   subset agreements are above 0.5; otherwise raise `fraction` first.
+4. Launch the shards of subsets 10 to 99.
 
 ## Scoring and LDS
 
 `methods/trackstar.yaml`, `methods/gradient_dot.yaml` and `methods/ekfac.yaml`
 score every training row against each query of set A at the base model, one
-column per query. Gradient dot products are projected to 64 dimensions: the
-unprojected gradients of 2.4M rows do not fit in memory. Then for each method:
+column per query. TrackStar and gradient dot project each module's gradient to
+64 x 64: the unprojected gradients of 2.4M rows do not fit in memory. Then for each method:
 
 ```bash
 python examples/gpt2_pretrain_retrain_bank/run_with.py examples/gpt2_pretrain_retrain_bank/evaluate.yaml \
@@ -99,10 +108,13 @@ evaluating more methods on the same set only sums scores.
 One run is about 2.2e18 FLOP. nanoGPT, with bf16 autocast and fused attention,
 needs about 6.4 A100-hours for 2.5B tokens of GPT-2 124M; bergson's trainer
 runs fp32 with TF32 matmuls and no fused attention, so assume 2 to 3 times
-that, 13 to 20 A100-hours per run and 1,300 to 2,000 A100-hours for the 102
-runs. Scoring is a forward and backward pass over every row, about one training
+that, 13 to 20 A100-hours per run and 1,300 to 2,100 A100-hours for the 108
+runs (base, repeat, 100 subsets and 6 repeated subsets). Scoring is a forward and backward pass over every row, about one training
 run per gradient method, and about ten for EK-FAC with 256 unprojected query
-gradients. The first base job measures the real time per step.
+gradients. Scoring set B as well doubles the scoring cost; scoring both sets
+in one store of 512 columns and splitting the columns avoids a second pass
+over the rows. The 2 to 3 times factor is a guess, which is why step 2 of the
+launch order measures it.
 
 ## CPU test
 
@@ -111,7 +123,7 @@ pytest tests/test_gpt2_pretrain_bank.py
 ```
 
 It builds a fixture corpus of 96 rows of 32 tokens and 8 queries per set, runs
-the base job, a shard, the repeat, the three methods, the evaluation on sets A
+a shard before the base job, the base job, the repeat, the three methods, the evaluation on sets A
 and B, and the LDS, query correlation and noise scripts.
 
 On Windows the three method steps stop in `bergson build`, which moves the

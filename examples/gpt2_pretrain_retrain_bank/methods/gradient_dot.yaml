@@ -1,4 +1,4 @@
-# Dot products of projected gradients (projection 64, no Hessian, no
+# Dot products of projected gradients (64 x 64 per module, no Hessian, no
 # normalization) of every training row with each query of set A, at the
 # bank's base model. Unprojected gradients of 2.4M rows do not fit in memory.
 

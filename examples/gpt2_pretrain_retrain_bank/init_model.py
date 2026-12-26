@@ -33,6 +33,9 @@ def init_model(
         n_embd=n_embd,
         n_head=n_head,
         n_positions=n_positions,
+        resid_pdrop=0.0,
+        embd_pdrop=0.0,
+        attn_pdrop=0.0,
     )
     GPT2LMHeadModel(config).save_pretrained(out)
     tok.save_pretrained(out)

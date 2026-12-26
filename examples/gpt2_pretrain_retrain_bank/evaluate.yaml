@@ -1,7 +1,7 @@
 # Measure each banked model's loss change on every query of set A and sum a
 # method's scores over each subset: writes validation.csv (columns subset,
 # query, diff, score_sum) for lds_from_bank.py --validation. score_sum is
-# loss-signed: higher means removing the subset raises the query loss.
+# loss-signed: higher means removing the subset lowers the query loss.
 # For set B, point query at data/gpt2_pretrain/queries_b, scores at a store
 # scored on set B (or zero_scores.py --columns 256 for the losses alone), and
 # run_path at another dir.

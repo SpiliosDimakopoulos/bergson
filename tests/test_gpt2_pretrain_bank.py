@@ -96,13 +96,14 @@ def bank(tmp_path_factory):
     build_queries.save_query_sets(queries, data)
     zero_scores.zero_scores(data / "train", data / "zero_scores")
 
-    _run("bank.yaml", BANK, tmp)
+    # The shard runs first, as on a cluster where it does not wait for the base.
     shard = BANK | {
         "steps.0.validate.method.start": 2,
         "steps.0.validate.method.stop": COUNT,
         "steps.0.validate.baseline_model": str(data / "init"),
     }
     _run("bank.yaml", shard, tmp)
+    _run("bank.yaml", BANK, tmp)
     repeat = BANK | {
         "run_path": "runs/gpt2_pretrain/bank_repeat",
         "steps.0.validate.run_path": "runs/gpt2_pretrain/bank_repeat",

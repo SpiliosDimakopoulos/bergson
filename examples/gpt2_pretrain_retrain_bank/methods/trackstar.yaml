@@ -1,4 +1,4 @@
-# TrackStar scores (projection 64, no optimizer correction) of every training
+# TrackStar scores (64 x 64 per module, no optimizer correction) of every training
 # row against each query of set A, at the bank's base model.
 
 # Run with `bergson examples/gpt2_pretrain_retrain_bank/methods/trackstar.yaml`
